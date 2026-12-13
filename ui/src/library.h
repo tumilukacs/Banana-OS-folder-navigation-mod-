@@ -43,6 +43,7 @@ namespace banana
 		time_t last = 0;
 		int achA = -1, achB = 0;	// RetroAchievements: unlocked / total, as the emulator last said (-1: never said)
 		bool fav = false;
+		bool folder = false;		// synthetic directory entry; never a launchable ROM
 	};
 
 	struct Shelf
@@ -163,6 +164,8 @@ namespace banana
 		int openLibrary(int sys) override;
 		void backToHome() override {}
 		void launch(int game) override { launchGame = game; }
+		bool enterFolder(int game) override;
+		bool leaveFolder() override;
 		void toggleSystemFav(int sys) override;
 		void toggleGameFav(int game) override;
 		int resumeGame(int sys) override;
@@ -207,6 +210,8 @@ namespace banana
 		boxart::Prefs artPrefs;				// which source's cover each screen shows (Settings > System > Box art)
 		std::set<std::string> matched;				// "<system>/<file name without .ext>": a cover picked by name (#28)		// "<system>/<rel>": the game page's name and sort title
 		int lib = 0, home = 0, launchGame = -1;
+		std::string browseSystemId, browseDir;
+bool browseSd2 = false;	// current system and path relative to its roms/<system> folder
 		bool changed = false;
 		std::string query;
 		// the groups (above): the shelves on the row, the group open ("" the home row), where its tile was, the system

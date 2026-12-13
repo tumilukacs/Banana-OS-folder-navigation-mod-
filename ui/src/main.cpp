@@ -1136,7 +1136,7 @@ static std::pair<int, int> artCount(Host& lib)
 {
 	std::set<std::string> all, have;
 	for (int i = 0; i < lib.shelfCount(); i++)
-		for (auto& g : lib.shelf(i).games) { all.insert(g.path); if (!g.box.empty()) have.insert(g.path); }
+		for (auto& g : lib.shelf(i).games) if (!g.folder) { all.insert(g.path); if (!g.box.empty()) have.insert(g.path); }
 	return { (int)have.size(), (int)all.size() };
 }
 
@@ -1151,7 +1151,8 @@ static std::vector<std::pair<std::string, std::string>> shelfSystems(const Host&
 static std::set<std::string> gameSystems(Host& lib)
 {
 	std::set<std::string> r;
-	for (int i = 0; i < lib.systemCount(); i++) if (!lib.shelf(i).games.empty()) r.insert(lib.shelf(i).def.id);
+	for (int i = 0; i < lib.systemCount(); i++)
+		if (std::any_of(lib.shelf(i).games.begin(), lib.shelf(i).games.end(), [](const banana::Game& g) { return !g.folder; })) r.insert(lib.shelf(i).def.id);
 	return r;
 }
 
@@ -1526,7 +1527,7 @@ static int runHeadless(const Options& o, Host& lib, const std::string& variant, 
 			if (!settings.isOpen() && it->second == Key::SELECT) { settings.openSearch(lib.searchQuery()); logf("press select: search open"); continue; }
 			if (!settings.isOpen() && it->second == Key::X && lib.parentalOn()) { logf("press x: parental controls, no game page"); continue; }
 			if (!settings.isOpen() && it->second == Key::X && ui.view() == rnds::UI::LIBRARY && lib.shelf(lib.currentShelf()).apps) { logf("press x: an app, no game page"); continue; }
-			if (!settings.isOpen() && it->second == Key::X && ui.view() == rnds::UI::LIBRARY && ui.gameIndex() >= 0 && ui.gameIndex() < lib.gameCount())
+			if (!settings.isOpen() && it->second == Key::X && ui.view() == rnds::UI::LIBRARY && ui.gameIndex() >= 0 && ui.gameIndex() < lib.gameCount() && !lib.gameAt(ui.gameIndex()).folder)
 			{
 				const std::string& path = lib.gameAt(ui.gameIndex()).path;
 				std::string key = lib.gameKey(ui.gameIndex());
@@ -3271,7 +3272,7 @@ int main(int argc, char** argv)
 			if (lib.parentalOn()) { rep.key = Key::NONE; return; }
 			if (lib.currentShelf() < lib.systemCount() && lib.shelf(lib.currentShelf()).apps) { rep.key = Key::NONE; return; }	// (an app: no game page)
 			int g = ui->gameIndex();
-			if (ui->view() == rnds::UI::LIBRARY && g >= 0 && g < lib.gameCount())
+			if (ui->view() == rnds::UI::LIBRARY && g >= 0 && g < lib.gameCount() && !lib.gameAt(g).folder)
 			{
 				const std::string& path = lib.gameAt(g).path;
 				std::string key = lib.gameKey(g);

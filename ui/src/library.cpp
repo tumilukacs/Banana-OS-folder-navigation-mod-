@@ -509,6 +509,28 @@ namespace banana
 		writeAtomic(dataDir + "/playstats.tsv", out);
 	}
 
+	static void listFolders(const std::string& dir, const std::string& relDir, std::vector<std::string>& out)
+	{
+		DIR* d = opendir(dir.c_str());
+		if (!d) return;
+		while (dirent* e = readdir(d))
+		{
+			if (e->d_name[0] == '.') continue;
+			std::string name = e->d_name, full = dir + "/" + name;
+			std::string ln = lower(name);
+			if (ln == "media" || ln == "images" || ln == "videos" || ln == "manuals" || ln == "downloaded_images" || ln == "pocket-native") continue;
+			bool isDir = e->d_type == DT_DIR;
+			if (e->d_type == DT_UNKNOWN || e->d_type == DT_LNK)
+			{
+				struct stat st;
+				if (stat(full.c_str(), &st)) continue;
+				isDir = S_ISDIR(st.st_mode);
+			}
+			if (isDir) out.push_back(relDir.empty() ? name : relDir + "/" + name);
+		}
+		closedir(d);
+	}
+
 	static void listRoms(const std::string& dir, const std::string& relDir, const std::vector<std::string>& exts, std::vector<std::string>& out, int depth, int maxDepth = 2)
 	{
 		DIR* d = opendir(dir.c_str());
@@ -606,7 +628,7 @@ namespace banana
 		return !sd2.empty() && sd2 != romRoot && std::find(scannedRoots.begin(), scannedRoots.end(), sd2) == scannedRoots.end();
 	}
 
-	// the folders under a system's folder that listRoms looks into (not art's or ES's own), to watch them as well: a game
+	// every folder under a system's folder (not art's or ES's own), to watch them as well: a game
 	// copied into one of them otherwise went unseen until the next scan for another reason
 	static void gameDirs(const std::string& dir, int depth, std::vector<std::string>& out)
 	{
@@ -762,14 +784,28 @@ namespace banana
 			for (size_t ri = 0; ri < rootList.size(); ri++)
 			{
 				if (ri > 0 && !def.folder.empty() && def.folder[0] == '/') continue;	// an absolute folder: one place
+			if (def.id == browseSystemId && !browseDir.empty() && ((ri > 0) != browseSd2)) continue;
 				std::string dir = folderPath(rootList[ri], def.folder);
+				std::string here = (def.id == browseSystemId ? browseDir : "");
+				std::string scanDir = here.empty() ? dir : dir + "/" + here;
 				std::vector<std::string> rels;
-				listRoms(dir, "", def.exts, rels, 0, def.flat ? 0 : 2);
+				listRoms(scanDir, here, def.exts, rels, 0, def.id == browseSystemId ? 0 : (def.flat ? 0 : 2));
+				std::vector<std::string> childDirs;
+				if (!def.flat && !isApp(def) && def.id == browseSystemId) listFolders(scanDir, here, childDirs);
 				auto gl = readGamelist(dir, def.id == "ports");
 				// PortMaster is the system card's (roms/ports/PortMaster there is where every port looks for it, and the
 				// Store installs and removes it). A second card with its entry too (a card PortMaster was once put on)
 				// made a second PortMaster on the Ports shelf, which started the same one and which nothing took away (#235)
 				bool ownPortMaster = ri > 0 && def.id == "ports" && exists(folderPath(rootList[0], def.folder) + "/PortMaster.sh");
+				for (auto& child : childDirs)
+				{
+					Game folder;
+					folder.rel = (ri > 0 ? "@sd2/" : "") + child;
+					folder.path = dir + "/" + child;
+					folder.title = child.substr(child.find_last_of('/') == std::string::npos ? 0 : child.find_last_of('/') + 1);
+					folder.folder = true;
+					sh.games.push_back(std::move(folder));
+				}
 				for (auto& rel : rels)
 				{
 					if (ownPortMaster && rel == "PortMaster.sh") continue;
@@ -878,7 +914,10 @@ namespace banana
 					g.title = trim(stem);
 				}
 			}
-			std::sort(sh.games.begin(), sh.games.end(), [](const Game& a, const Game& b) { return sortKey(a) < sortKey(b); });
+			std::sort(sh.games.begin(), sh.games.end(), [](const Game& a, const Game& b) {
+				if (a.folder != b.folder) return a.folder;
+				return sortKey(a) < sortKey(b);
+			});
 			// on the home row with something to start in it. PortMaster's own entry counts: it is what gets ports, and
 			// with it left out, deleting the last port took PortMaster off the row too (reachable again only through
 			// Shown systems > Ports > Always; QA 2026-10-26). Shown systems > Ports > Hidden takes it off
@@ -953,7 +992,7 @@ namespace banana
 
 	static bool searchMatch(const Game& g, const std::vector<SearchWord>& words)
 	{
-		if (words.empty()) return false;
+		if (g.folder || words.empty()) return false;
 		std::string t = lower(g.title) + " " + lower(g.rel) + " " + lower(g.genre) + " " + g.year;
 		const std::string py = pinyinInitials(t);
 		if (!py.empty()) t += " " + py;
@@ -1107,7 +1146,7 @@ namespace banana
 				if (s.favorites || s.def.group != t.group) continue;
 				std::string mk = !s.def.maker.empty() ? s.def.maker : lookOf(s.def.id).maker;
 				if (!mk.empty() && std::find(makers.begin(), makers.end(), mk) == makers.end()) makers.push_back(mk);
-				for (auto& g : s.games) { t.games.push_back(g); t.sysOf.push_back(j); }
+				for (auto& g : s.games) if (!g.folder) { t.games.push_back(g); t.sysOf.push_back(j); }
 			}
 			for (auto& mk : makers) t.def.maker += (t.def.maker.empty() ? "" : ", ") + mk;
 		}
@@ -1221,8 +1260,10 @@ namespace banana
 	{
 		int best = -1;
 		for (int i = 0; i < (int)s.games.size(); i++)
-			if (s.games[i].last > 0 && (best < 0 || s.games[i].last > s.games[best].last)) best = i;
-		return best >= 0 ? best : (s.games.empty() ? -1 : 0);
+			if (!s.games[i].folder && s.games[i].last > 0 && (best < 0 || s.games[i].last > s.games[best].last)) best = i;
+		if (best >= 0) return best;
+		for (int i = 0; i < (int)s.games.size(); i++) if (!s.games[i].folder) return i;
+		return -1;
 	}
 
 	// a system's colour: its look's, else its maker's, else blue
@@ -1297,6 +1338,8 @@ namespace banana
 		if (i < 0 || i >= gameCount()) return r;
 		const Game& g = shelves[lib].games[i];
 		r.title = g.title;
+		r.folder = g.folder;
+		if (g.folder) { r.sub = lang::tr("settings", "Folder"); r.icon = themedIcon(systemOf(i).id, lookOf(systemOf(i).id).icon); r.accent = accentOf(systemOf(i)); return r; }
 		r.sub = !g.genre.empty() && !g.year.empty() ? g.genre + " · " + g.year : (!g.genre.empty() ? g.genre : (!g.year.empty() ? g.year : systemOf(i).name));
 		r.genre = g.genre; r.year = g.year;
 		r.developer = g.developer; r.publisher = g.publisher; r.players = g.players; r.esrb = g.esrb;
@@ -1453,10 +1496,44 @@ namespace banana
 	{
 		if (sys < 0 || sys >= (int)shelves.size()) return 0;
 		lib = sys;
-		int r = resumeIndex(shelves[sys]);
-		return r < 0 ? 0 : r;
+		browseSystemId = shelves[sys].def.id;
+		browseDir.clear();
+		browseSd2 = false;
+		scan();
+		for (int i = 0; i < (int)shelves.size(); i++)
+			if (!shelves[i].favorites && shelves[i].def.id == browseSystemId) { lib = i; break; }
+		int r = resumeIndex(shelves[lib]);
+		// Opening a library with no play history starts at its first visible entry (a folder, when there is one).
+		if (r >= 0 && shelves[lib].games[r].last > 0) return r;
+		return 0;
 	}
 
+bool Library::enterFolder(int game)
+{
+    if (lib < 0 || lib >= (int)shelves.size() || shelves[lib].favorites || shelves[lib].recent || shelves[lib].search || shelves[lib].apps || game < 0 || game >= (int)shelves[lib].games.size()) return false;
+    const Game& g = shelves[lib].games[game];
+    if (!g.folder) return false;
+
+    std::string rel = g.rel;
+    browseSd2 = rel.compare(0, 5, "@sd2/") == 0;
+    if (browseSd2) rel.erase(0, 5);
+
+    browseDir = rel;
+    scan();
+    return true;
+}
+bool Library::leaveFolder()
+{
+    if (browseDir.empty()) return false;
+
+    size_t slash = browseDir.find_last_of('/');
+    browseDir = slash == std::string::npos ? "" : browseDir.substr(0, slash);
+
+    if (browseDir.empty()) browseSd2 = false;
+
+    scan();
+    return true;
+}
 	int Library::resumeGame(int sys)
 	{
 		if (sys < 0 || sys >= (int)shelves.size()) return -1;
@@ -1481,7 +1558,7 @@ namespace banana
 		int sys = lib;
 		if (lib >= 0 && lib < (int)shelves.size() && shelves[lib].apps) return;	// (an app: no favourite, it's on the Apps tile)
 		Game* g = sourceOf(lib, game, &sys);
-		if (!g) return;
+		if (!g || g->folder) return;
 		std::string key = shelves[sys].def.id + "/" + g->rel;
 		g->fav = !g->fav;
 		if (g->fav) favGames.insert(key); else favGames.erase(key);

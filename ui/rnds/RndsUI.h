@@ -66,6 +66,7 @@ namespace rnds
 		int achA = 0, achB = 0;	// unlocked / total
 		std::string achLabel;	// "28 / 50 achievements" (lower case; drawn upper)
 		bool fav = false;
+		bool folder = false;		// a directory in a system library; A enters it instead of launching a game
 	};
 
 	class Source
@@ -90,6 +91,8 @@ namespace rnds
 		virtual int openLibrary(int sys) = 0;	// home -> library: the game index to start on
 		virtual void backToHome() = 0;			// library -> home
 		virtual void launch(int game) = 0;		// the ready screen's game (library index)
+		virtual bool enterFolder(int /*game*/) { return false; }	// A on a directory entry; stays in the library
+		virtual bool leaveFolder() { return false; }		// B on a nested directory; stays in the library
 		virtual void toggleSystemFav(int sys) = 0;
 		virtual void toggleGameFav(int game) = 0;
 		virtual int resumeGame(int sys) = 0;	// library index of the system's resume game, opening that list; -1 none

@@ -1173,6 +1173,7 @@ namespace rnds
 			else if (ui->mView == LIBRARY)
 			{
 				if (src->gameCount() == 0) return;
+				if (src->enterFolder(ui->mGame)) { gameCache.clear(); ui->mGame = 0; render(false); return; }
 				ui->mView = LAUNCH;
 				launchFromHome = false;
 				startInsert();
@@ -1211,6 +1212,7 @@ namespace rnds
 			}
 			else if (ui->mView == LIBRARY)
 			{
+				if (src->leaveFolder()) { gameCache.clear(); ui->mGame = 0; render(false); return; }
 				src->backToHome();
 				ui->mView = HOME;
 				render(false);
@@ -1668,6 +1670,14 @@ namespace rnds
 					be->popClip();
 				}
 			}
+			else if (gm.folder)
+			{
+				// A directory is a real entry in the library, not a game. Draw a simple folder on its own frame.
+				float fx = X(cx - 54), fy = X(cy - 27 + ry + b);
+				be->fill(fx, fy, X(48), X(12), sy.accent);
+				be->fill(fx, fy + X(8), X(108), X(62), sy.accent);
+				be->fill(fx + X(5), fy + X(14), X(98), X(48), Color(1, 1, 1, 0.18f));
+			}
 			else
 			{
 				// no cover: the system's icon on the frame's background
@@ -1701,8 +1711,8 @@ namespace rnds
 			const float subW = W - (launch ? 16 : 0);
 
 			// the stats: values over labels, the columns as wide as their text
-			std::string vals[3] = { gm.plays, gm.last, gm.time };
-			std::string labs[3] = { "Plays", "Last played", "Time" };
+			std::string vals[3] = { gm.folder ? "" : gm.plays, gm.folder ? "" : gm.last, gm.folder ? "" : gm.time };
+			std::string labs[3] = { gm.folder ? gm.sub : "Plays", gm.folder ? "" : "Last played", gm.folder ? "" : "Time" };
 			float vsize = 24;
 			TStyle tv = ts(true, vsize), tlab = ts(false, 15, 1.2f, true);
 			TextLine lv[3], ll[3];
