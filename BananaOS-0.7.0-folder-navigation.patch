@@ -1,0 +1,302 @@
+--- a/ui/rnds/RndsUI.h
++++ b/ui/rnds/RndsUI.h
+@@ -66,6 +66,7 @@
+ 		int achA = 0, achB = 0;	// unlocked / total
+ 		std::string achLabel;	// "28 / 50 achievements" (lower case; drawn upper)
+ 		bool fav = false;
++		bool folder = false;		// a directory in a system library; A enters it instead of launching a game
+ 	};
+ 
+ 	class Source
+@@ -90,6 +91,8 @@
+ 		virtual int openLibrary(int sys) = 0;	// home -> library: the game index to start on
+ 		virtual void backToHome() = 0;			// library -> home
+ 		virtual void launch(int game) = 0;		// the ready screen's game (library index)
++		virtual bool enterFolder(int /*game*/) { return false; }	// A on a directory entry; stays in the library
++		virtual bool leaveFolder() { return false; }		// B on a nested directory; stays in the library
+ 		virtual void toggleSystemFav(int sys) = 0;
+ 		virtual void toggleGameFav(int game) = 0;
+ 		virtual int resumeGame(int sys) = 0;	// library index of the system's resume game, opening that list; -1 none
+--- a/ui/rnds/RndsUI.cpp
++++ b/ui/rnds/RndsUI.cpp
+@@ -1173,6 +1173,7 @@
+ 			else if (ui->mView == LIBRARY)
+ 			{
+ 				if (src->gameCount() == 0) return;
++				if (src->enterFolder(ui->mGame)) { gameCache.clear(); ui->mGame = 0; render(false); return; }
+ 				ui->mView = LAUNCH;
+ 				launchFromHome = false;
+ 				startInsert();
+@@ -1211,6 +1212,7 @@
+ 			}
+ 			else if (ui->mView == LIBRARY)
+ 			{
++				if (src->leaveFolder()) { gameCache.clear(); ui->mGame = 0; render(false); return; }
+ 				src->backToHome();
+ 				ui->mView = HOME;
+ 				render(false);
+@@ -1668,6 +1670,14 @@
+ 					be->popClip();
+ 				}
+ 			}
++			else if (gm.folder)
++			{
++				// A directory is a real entry in the library, not a game. Draw a simple folder on its own frame.
++				float fx = X(cx - 54), fy = X(cy - 27 + ry + b);
++				be->fill(fx, fy, X(48), X(12), sy.accent);
++				be->fill(fx, fy + X(8), X(108), X(62), sy.accent);
++				be->fill(fx + X(5), fy + X(14), X(98), X(48), Color(1, 1, 1, 0.18f));
++			}
+ 			else
+ 			{
+ 				// no cover: the system's icon on the frame's background
+@@ -1701,8 +1711,8 @@
+ 			const float subW = W - (launch ? 16 : 0);
+ 
+ 			// the stats: values over labels, the columns as wide as their text
+-			std::string vals[3] = { gm.plays, gm.last, gm.time };
+-			std::string labs[3] = { "Plays", "Last played", "Time" };
++			std::string vals[3] = { gm.folder ? "" : gm.plays, gm.folder ? "" : gm.last, gm.folder ? "" : gm.time };
++			std::string labs[3] = { gm.folder ? gm.sub : "Plays", gm.folder ? "" : "Last played", gm.folder ? "" : "Time" };
+ 			float vsize = 24;
+ 			TStyle tv = ts(true, vsize), tlab = ts(false, 15, 1.2f, true);
+ 			TextLine lv[3], ll[3];
+--- a/ui/src/library.h
++++ b/ui/src/library.h
+@@ -43,6 +43,7 @@
+ 		time_t last = 0;
+ 		int achA = -1, achB = 0;	// RetroAchievements: unlocked / total, as the emulator last said (-1: never said)
+ 		bool fav = false;
++		bool folder = false;		// synthetic directory entry; never a launchable ROM
+ 	};
+ 
+ 	struct Shelf
+@@ -163,6 +164,8 @@
+ 		int openLibrary(int sys) override;
+ 		void backToHome() override {}
+ 		void launch(int game) override { launchGame = game; }
++		bool enterFolder(int game) override;
++		bool leaveFolder() override;
+ 		void toggleSystemFav(int sys) override;
+ 		void toggleGameFav(int game) override;
+ 		int resumeGame(int sys) override;
+@@ -207,6 +210,7 @@
+ 		boxart::Prefs artPrefs;				// which source's cover each screen shows (Settings > System > Box art)
+ 		std::set<std::string> matched;				// "<system>/<file name without .ext>": a cover picked by name (#28)		// "<system>/<rel>": the game page's name and sort title
+ 		int lib = 0, home = 0, launchGame = -1;
++		std::string browseSystemId, browseDir;	// current system and path relative to its roms/<system> folder
+ 		bool changed = false;
+ 		std::string query;
+ 		// the groups (above): the shelves on the row, the group open ("" the home row), where its tile was, the system
+--- a/ui/src/library.cpp
++++ b/ui/src/library.cpp
+@@ -509,6 +509,28 @@
+ 		writeAtomic(dataDir + "/playstats.tsv", out);
+ 	}
+ 
++	static void listFolders(const std::string& dir, const std::string& relDir, std::vector<std::string>& out)
++	{
++		DIR* d = opendir(dir.c_str());
++		if (!d) return;
++		while (dirent* e = readdir(d))
++		{
++			if (e->d_name[0] == '.') continue;
++			std::string name = e->d_name, full = dir + "/" + name;
++			std::string ln = lower(name);
++			if (ln == "media" || ln == "images" || ln == "videos" || ln == "manuals" || ln == "downloaded_images" || ln == "pocket-native") continue;
++			bool isDir = e->d_type == DT_DIR;
++			if (e->d_type == DT_UNKNOWN || e->d_type == DT_LNK)
++			{
++				struct stat st;
++				if (stat(full.c_str(), &st)) continue;
++				isDir = S_ISDIR(st.st_mode);
++			}
++			if (isDir) out.push_back(relDir.empty() ? name : relDir + "/" + name);
++		}
++		closedir(d);
++	}
++
+ 	static void listRoms(const std::string& dir, const std::string& relDir, const std::vector<std::string>& exts, std::vector<std::string>& out, int depth, int maxDepth = 2)
+ 	{
+ 		DIR* d = opendir(dir.c_str());
+@@ -606,11 +628,11 @@
+ 		return !sd2.empty() && sd2 != romRoot && std::find(scannedRoots.begin(), scannedRoots.end(), sd2) == scannedRoots.end();
+ 	}
+ 
+-	// the folders under a system's folder that listRoms looks into (not art's or ES's own), to watch them as well: a game
++	// every folder under a system's folder (not art's or ES's own), to watch them as well: a game
+ 	// copied into one of them otherwise went unseen until the next scan for another reason
+ 	static void gameDirs(const std::string& dir, int depth, std::vector<std::string>& out)
+ 	{
+-		if (depth >= 2) return;
++		if (depth >= 32) return;
+ 		DIR* d = opendir(dir.c_str());
+ 		if (!d) return;
+ 		while (dirent* e = readdir(d))
+@@ -763,13 +785,26 @@
+ 			{
+ 				if (ri > 0 && !def.folder.empty() && def.folder[0] == '/') continue;	// an absolute folder: one place
+ 				std::string dir = folderPath(rootList[ri], def.folder);
++				std::string here = (def.id == browseSystemId ? browseDir : "");
++				std::string scanDir = here.empty() ? dir : dir + "/" + here;
+ 				std::vector<std::string> rels;
+-				listRoms(dir, "", def.exts, rels, 0, def.flat ? 0 : 2);
++				listRoms(scanDir, here, def.exts, rels, 0, def.id == browseSystemId ? 0 : (def.flat ? 0 : 2));
++				std::vector<std::string> childDirs;
++				if (!def.flat && !isApp(def) && def.id == browseSystemId) listFolders(scanDir, here, childDirs);
+ 				auto gl = readGamelist(dir, def.id == "ports");
+ 				// PortMaster is the system card's (roms/ports/PortMaster there is where every port looks for it, and the
+ 				// Store installs and removes it). A second card with its entry too (a card PortMaster was once put on)
+ 				// made a second PortMaster on the Ports shelf, which started the same one and which nothing took away (#235)
+ 				bool ownPortMaster = ri > 0 && def.id == "ports" && exists(folderPath(rootList[0], def.folder) + "/PortMaster.sh");
++				for (auto& child : childDirs)
++				{
++					Game folder;
++					folder.rel = (ri > 0 ? "@sd2/" : "") + child;
++					folder.path = dir + "/" + child;
++					folder.title = child.substr(child.find_last_of('/') == std::string::npos ? 0 : child.find_last_of('/') + 1);
++					folder.folder = true;
++					sh.games.push_back(std::move(folder));
++				}
+ 				for (auto& rel : rels)
+ 				{
+ 					if (ownPortMaster && rel == "PortMaster.sh") continue;
+@@ -878,7 +913,10 @@
+ 					g.title = trim(stem);
+ 				}
+ 			}
+-			std::sort(sh.games.begin(), sh.games.end(), [](const Game& a, const Game& b) { return sortKey(a) < sortKey(b); });
++			std::sort(sh.games.begin(), sh.games.end(), [](const Game& a, const Game& b) {
++				if (a.folder != b.folder) return a.folder;
++				return sortKey(a) < sortKey(b);
++			});
+ 			// on the home row with something to start in it. PortMaster's own entry counts: it is what gets ports, and
+ 			// with it left out, deleting the last port took PortMaster off the row too (reachable again only through
+ 			// Shown systems > Ports > Always; QA 2026-10-26). Shown systems > Ports > Hidden takes it off
+@@ -953,7 +991,7 @@
+ 
+ 	static bool searchMatch(const Game& g, const std::vector<SearchWord>& words)
+ 	{
+-		if (words.empty()) return false;
++		if (g.folder || words.empty()) return false;
+ 		std::string t = lower(g.title) + " " + lower(g.rel) + " " + lower(g.genre) + " " + g.year;
+ 		const std::string py = pinyinInitials(t);
+ 		if (!py.empty()) t += " " + py;
+@@ -1107,7 +1145,7 @@
+ 				if (s.favorites || s.def.group != t.group) continue;
+ 				std::string mk = !s.def.maker.empty() ? s.def.maker : lookOf(s.def.id).maker;
+ 				if (!mk.empty() && std::find(makers.begin(), makers.end(), mk) == makers.end()) makers.push_back(mk);
+-				for (auto& g : s.games) { t.games.push_back(g); t.sysOf.push_back(j); }
++				for (auto& g : s.games) if (!g.folder) { t.games.push_back(g); t.sysOf.push_back(j); }
+ 			}
+ 			for (auto& mk : makers) t.def.maker += (t.def.maker.empty() ? "" : ", ") + mk;
+ 		}
+@@ -1221,8 +1259,10 @@
+ 	{
+ 		int best = -1;
+ 		for (int i = 0; i < (int)s.games.size(); i++)
+-			if (s.games[i].last > 0 && (best < 0 || s.games[i].last > s.games[best].last)) best = i;
+-		return best >= 0 ? best : (s.games.empty() ? -1 : 0);
++			if (!s.games[i].folder && s.games[i].last > 0 && (best < 0 || s.games[i].last > s.games[best].last)) best = i;
++		if (best >= 0) return best;
++		for (int i = 0; i < (int)s.games.size(); i++) if (!s.games[i].folder) return i;
++		return -1;
+ 	}
+ 
+ 	// a system's colour: its look's, else its maker's, else blue
+@@ -1297,6 +1337,8 @@
+ 		if (i < 0 || i >= gameCount()) return r;
+ 		const Game& g = shelves[lib].games[i];
+ 		r.title = g.title;
++		r.folder = g.folder;
++		if (g.folder) { r.sub = lang::tr("settings", "Folder"); r.icon = themedIcon(systemOf(i).id, lookOf(systemOf(i).id).icon); r.accent = accentOf(systemOf(i)); return r; }
+ 		r.sub = !g.genre.empty() && !g.year.empty() ? g.genre + " · " + g.year : (!g.genre.empty() ? g.genre : (!g.year.empty() ? g.year : systemOf(i).name));
+ 		r.genre = g.genre; r.year = g.year;
+ 		r.developer = g.developer; r.publisher = g.publisher; r.players = g.players; r.esrb = g.esrb;
+@@ -1453,8 +1495,36 @@
+ 	{
+ 		if (sys < 0 || sys >= (int)shelves.size()) return 0;
+ 		lib = sys;
+-		int r = resumeIndex(shelves[sys]);
+-		return r < 0 ? 0 : r;
++		browseSystemId = shelves[sys].def.id;
++		browseDir.clear();
++		scan();
++		for (int i = 0; i < (int)shelves.size(); i++)
++			if (!shelves[i].favorites && shelves[i].def.id == browseSystemId) { lib = i; break; }
++		int r = resumeIndex(shelves[lib]);
++		// Opening a library with no play history starts at its first visible entry (a folder, when there is one).
++		if (r >= 0 && shelves[lib].games[r].last > 0) return r;
++		return 0;
++	}
++
++	bool Library::enterFolder(int game)
++	{
++		if (lib < 0 || lib >= (int)shelves.size() || shelves[lib].favorites || shelves[lib].recent || shelves[lib].search || shelves[lib].apps || game < 0 || game >= (int)shelves[lib].games.size()) return false;
++		const Game& g = shelves[lib].games[game];
++		if (!g.folder) return false;
++		std::string rel = g.rel;
++		if (rel.compare(0, 5, "@sd2/") == 0) rel.erase(0, 5);
++		browseDir = rel;
++		scan();
++		return true;
++	}
++
++	bool Library::leaveFolder()
++	{
++		if (browseDir.empty()) return false;
++		size_t slash = browseDir.find_last_of('/');
++		browseDir = slash == std::string::npos ? "" : browseDir.substr(0, slash);
++		scan();
++		return true;
+ 	}
+ 
+ 	int Library::resumeGame(int sys)
+@@ -1481,7 +1551,7 @@
+ 		int sys = lib;
+ 		if (lib >= 0 && lib < (int)shelves.size() && shelves[lib].apps) return;	// (an app: no favourite, it's on the Apps tile)
+ 		Game* g = sourceOf(lib, game, &sys);
+-		if (!g) return;
++		if (!g || g->folder) return;
+ 		std::string key = shelves[sys].def.id + "/" + g->rel;
+ 		g->fav = !g->fav;
+ 		if (g->fav) favGames.insert(key); else favGames.erase(key);
+--- a/ui/src/main.cpp
++++ b/ui/src/main.cpp
+@@ -1136,7 +1136,7 @@
+ {
+ 	std::set<std::string> all, have;
+ 	for (int i = 0; i < lib.shelfCount(); i++)
+-		for (auto& g : lib.shelf(i).games) { all.insert(g.path); if (!g.box.empty()) have.insert(g.path); }
++		for (auto& g : lib.shelf(i).games) if (!g.folder) { all.insert(g.path); if (!g.box.empty()) have.insert(g.path); }
+ 	return { (int)have.size(), (int)all.size() };
+ }
+ 
+@@ -1151,7 +1151,8 @@
+ static std::set<std::string> gameSystems(Host& lib)
+ {
+ 	std::set<std::string> r;
+-	for (int i = 0; i < lib.systemCount(); i++) if (!lib.shelf(i).games.empty()) r.insert(lib.shelf(i).def.id);
++	for (int i = 0; i < lib.systemCount(); i++)
++		if (std::any_of(lib.shelf(i).games.begin(), lib.shelf(i).games.end(), [](const banana::Game& g) { return !g.folder; })) r.insert(lib.shelf(i).def.id);
+ 	return r;
+ }
+ 
+@@ -1526,7 +1527,7 @@
+ 			if (!settings.isOpen() && it->second == Key::SELECT) { settings.openSearch(lib.searchQuery()); logf("press select: search open"); continue; }
+ 			if (!settings.isOpen() && it->second == Key::X && lib.parentalOn()) { logf("press x: parental controls, no game page"); continue; }
+ 			if (!settings.isOpen() && it->second == Key::X && ui.view() == rnds::UI::LIBRARY && lib.shelf(lib.currentShelf()).apps) { logf("press x: an app, no game page"); continue; }
+-			if (!settings.isOpen() && it->second == Key::X && ui.view() == rnds::UI::LIBRARY && ui.gameIndex() >= 0 && ui.gameIndex() < lib.gameCount())
++			if (!settings.isOpen() && it->second == Key::X && ui.view() == rnds::UI::LIBRARY && ui.gameIndex() >= 0 && ui.gameIndex() < lib.gameCount() && !lib.gameAt(ui.gameIndex()).folder)
+ 			{
+ 				const std::string& path = lib.gameAt(ui.gameIndex()).path;
+ 				std::string key = lib.gameKey(ui.gameIndex());
+@@ -3271,7 +3272,7 @@
+ 			if (lib.parentalOn()) { rep.key = Key::NONE; return; }
+ 			if (lib.currentShelf() < lib.systemCount() && lib.shelf(lib.currentShelf()).apps) { rep.key = Key::NONE; return; }	// (an app: no game page)
+ 			int g = ui->gameIndex();
+-			if (ui->view() == rnds::UI::LIBRARY && g >= 0 && g < lib.gameCount())
++			if (ui->view() == rnds::UI::LIBRARY && g >= 0 && g < lib.gameCount() && !lib.gameAt(g).folder)
+ 			{
+ 				const std::string& path = lib.gameAt(g).path;
+ 				std::string key = lib.gameKey(g);
