@@ -89,6 +89,66 @@ int main(int argc, char** argv)
 	check(lib.roots().size() == 2 && lib.roots()[1] == roms2, "after rescan: both roots present");
 	check(lib.systemCount() == 2 && lib.shelf(0).def.id == "gba" && lib.shelf(0).games.size() == 2, "after rescan: both sd1 and sd2 games scanned");
 
+
+        // Folder navigation: same folder names on SD1 and SD2
+        writeFile(roms1 + "/gba/Plataformas/OnlySD1.gba", "1");
+        writeFile(roms1 + "/gba/Plataformas/Sub/DeepSD1.gba", "1");
+        writeFile(roms2 + "/gba/Plataformas/OnlySD2.gba", "2");
+        writeFile(roms2 + "/gba/Plataformas/Sub/DeepSD2.gba", "2");
+
+        lib.scan();
+        lib.openLibrary(0);
+
+        auto findRel = [&lib](const std::string& rel) {
+                const auto& sh = lib.shelf(lib.currentShelf());
+                for (int i = 0; i < (int)sh.games.size(); i++)
+                        if (sh.games[i].rel == rel) return i;
+                return -1;
+        };
+
+        int sd1Folder = findRel("Plataformas");
+        check(sd1Folder >= 0, "navigation: SD1 folder exists");
+        bool enteredSd1 = sd1Folder >= 0 && lib.enterFolder(sd1Folder);
+        check(enteredSd1, "navigation: successfully enter SD1 folder");
+        if (enteredSd1) {
+                check(findRel("Plataformas/OnlySD1.gba") >= 0, "navigation: SD1 game visible");
+                check(findRel("Plataformas/OnlySD2.gba") < 0, "navigation: SD1 excludes SD2 game");
+
+                int sub = findRel("Plataformas/Sub");
+                check(sub >= 0, "navigation: SD1 subfolder exists");
+                bool enteredSub = sub >= 0 && lib.enterFolder(sub);
+                check(enteredSub, "navigation: successfully enter subfolder");
+                if (enteredSub) {
+                        check(findRel("Plataformas/Sub/DeepSD1.gba") >= 0, "navigation: SD1 deep game visible");
+                        check(findRel("Plataformas/Sub/DeepSD2.gba") < 0, "navigation: SD1 excludes SD2 deep game");
+                        check(lib.leaveFolder(), "navigation: leave SD1 subfolder");
+                }
+                check(lib.leaveFolder(), "navigation: leave SD1 folder");
+        }
+
+        int sd2Folder = findRel("@sd2/Plataformas");
+        check(sd2Folder >= 0, "navigation: SD2 folder exists");
+        bool enteredSd2 = sd2Folder >= 0 && lib.enterFolder(sd2Folder);
+        check(enteredSd2, "navigation: successfully enter SD2 folder");
+        if (enteredSd2) {
+                check(findRel("@sd2/Plataformas/OnlySD2.gba") >= 0, "navigation: SD2 game visible");
+                check(findRel("@sd2/Plataformas/OnlySD1.gba") < 0, "navigation: SD2 excludes SD1 game");
+
+                int sub = findRel("@sd2/Plataformas/Sub");
+                check(sub >= 0, "navigation: SD2 subfolder exists");
+                bool enteredSub = sub >= 0 && lib.enterFolder(sub);
+                check(enteredSub, "navigation: successfully enter subfolder");
+                if (enteredSub) {
+                        check(findRel("@sd2/Plataformas/Sub/DeepSD2.gba") >= 0, "navigation: SD2 deep game visible");
+                        check(findRel("@sd2/Plataformas/Sub/DeepSD1.gba") < 0, "navigation: SD2 excludes SD1 deep game");
+                        check(lib.leaveFolder(), "navigation: leave SD2 subfolder");
+                }
+                check(lib.leaveFolder(), "navigation: leave SD2 folder");
+        }
+
+        check(findRel("First.gba") >= 0, "navigation: SD1 root game visible after return");
+        check(findRel("@sd2/Second.gba") >= 0, "navigation: SD2 root game visible after return");
+
 	// 5. Card removed -> sd2RootAppeared() stays false
 	fs::remove(run + "/sd2/roms");
 	check(!lib.sd2RootAppeared(), "after sd2 removed: sd2RootAppeared() is false");
